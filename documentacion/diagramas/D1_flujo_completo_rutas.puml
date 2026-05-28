@@ -1,0 +1,68 @@
+@startuml D1_flujo_completo_rutas
+
+title Flujo Completo: Agrupacion de Reportes y Generacion de Rutas
+
+|Ciudadano|
+start
+:Detecta problema urbano;
+:Sube foto;
+
+if (Archivo valido?) then (no)
+  :Error 422;
+  stop
+else (si)
+endif
+
+:Crea reporte con ubicacion y tipo;
+
+if (Datos validos?) then (no)
+  :Error 422;
+  stop
+else (si)
+endif
+
+:Incidencia creada en estado emitido;
+
+|Operador|
+:Revisa incidencia en dashboard;
+
+if (Valida la incidencia?) then (no)
+  :Incidencia cancelada;
+  stop
+else (si)
+endif
+
+:Incidencia en estado validada;
+
+|Sistema|
+if (Incidencia cercana a ruta existente?) then (si)
+  :Incidencia espera proximo ciclo;
+  stop
+else (no)
+endif
+
+if (Suma de gravedad supera umbral?) then (no)
+  :Registrar: faltan reportes;
+  stop
+else (si)
+endif
+
+:Ejecutar DBSCAN sobre incidencias validadas;
+:Seleccionar cluster de mayor gravedad;
+:Calcular centroide del cluster;
+:Asignar camiones segun capacidad;
+:Calcular ruta optima con OSRM;
+:Guardar RutaGenerada en estado planeada;
+:Marcar incidencias del cluster como asignadas;
+
+|Operador|
+:Asigna conductor a la ruta;
+
+|Conductor|
+:Inicia recorrido;
+:Completa cada punto de recoleccion;
+:Ruta marcada como completada;
+
+stop
+
+@enduml

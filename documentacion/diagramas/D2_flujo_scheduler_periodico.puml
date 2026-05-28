@@ -1,0 +1,26 @@
+@startuml D2_flujo_scheduler_periodico
+
+title Scheduler Periodico de Agrupacion Automatica
+
+start
+
+:FastAPI inicia la aplicacion;
+:Leer intervalo configurado en minutos;
+:Registrar job en APScheduler;
+
+repeat
+
+  :Esperar N minutos;
+  :Abrir sesion de base de datos;
+  :Ejecutar generar_ruta_automatica para zona oriental;
+  :Ejecutar generar_ruta_automatica para zona occidental;
+  :Cerrar sesion de base de datos;
+
+repeat while (Aplicacion corriendo?) is (si)
+-> no;
+
+:APScheduler detenido;
+
+stop
+
+@enduml

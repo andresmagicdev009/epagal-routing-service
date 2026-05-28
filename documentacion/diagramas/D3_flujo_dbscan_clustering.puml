@@ -1,0 +1,35 @@
+@startuml D3_flujo_dbscan_clustering
+
+title Clustering DBSCAN de Incidencias
+
+start
+
+:Recibir incidencias en estado validada;
+
+if (No hay incidencias?) then (si)
+  :Retornar lista vacia;
+  stop
+else (no)
+endif
+
+:Leer radio_clustering_km de Config;
+:Calcular eps = radio_km / 6371.0 (radianes);
+:Preparar matriz de coordenadas (lat, lon);
+
+:Ejecutar DBSCAN con metrica haversine;
+:Obtener etiqueta de cluster por incidencia;
+
+if (Existen puntos con etiqueta -1?) then (si)
+  :Agrupar puntos -1 como cluster extra;
+else (no)
+endif
+
+:Calcular suma de gravedad por cluster;
+:Seleccionar cluster con mayor gravedad;
+:Calcular centroide del cluster seleccionado;
+
+:Retornar incidencias del cluster\ny coordenadas del centroide;
+
+stop
+
+@enduml

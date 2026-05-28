@@ -1,0 +1,25 @@
+@startuml D4_estados_incidencia_ruta
+
+title Estados: Incidencia y RutaGenerada
+
+state "Incidencia" {
+  [*] --> emitido
+  emitido --> validada : Operador valida
+  emitido --> cancelada : Operador rechaza
+  validada --> asignada : Incluida en ruta
+  asignada --> completada : Conductor completa
+  completada --> [*]
+  cancelada --> [*]
+}
+
+state "RutaGenerada" {
+  [*] --> planeada
+  planeada --> asignada : Conductor asignado
+  asignada --> en_ejecucion : Conductor inicia
+  en_ejecucion --> completada : Todas las incidencias completadas
+  completada --> [*]
+}
+
+@enduml
+
+@enduml

@@ -18,7 +18,7 @@ jobs:
   # Gate: Verificar que DevSecOps pasó
   # ============================================
   security-gate:
-    name: "Security Gate - Verificar DevSecOps"
+    name: "Security Gate"
     runs-on: ubuntu-latest
     if: >
       github.event_name == 'workflow_dispatch' ||

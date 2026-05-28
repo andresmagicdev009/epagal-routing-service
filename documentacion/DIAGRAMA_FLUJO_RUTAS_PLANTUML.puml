@@ -1,0 +1,443 @@
+@startuml FLUJO_COMPLETO_GENERACION_RUTAS
+!theme plain
+skinparam defaultFontSize 12
+skinparam defaultFontName Arial
+skinparam ArrowColor #2C3E50
+skinparam ActivityBackgroundColor #ECF0F1
+skinparam ActivityBorderColor #2C3E50
+skinparam ActivityDiamondBackgroundColor #F9E79F
+skinparam ActivityDiamondBorderColor #B7950B
+skinparam NoteBackgroundColor #D5E8D4
+skinparam NoteBorderColor #82B366
+skinparam PartitionBackgroundColor #EBF5FB
+skinparam PartitionBorderColor #1A5276
+
+title <b>Flujo Completo: Agrupación Automática de Reportes → Generación de Rutas</b>\n<i>Historia de Usuario — EPAGAL Latacunga</i>
+
+|#EBF5FB|Ciudadano|
+start
+:Detecta problema urbano\n(basura, zona crítica, animal muerto);
+
+partition "Subida de Foto" {
+  :POST /api/incidencias/foto\n(JPEG/PNG/WEBP, máx 5MB);
+  if (Archivo válido?) then (NO)
+    :HTTP 422 — formato/tamaño inválido;
+    stop
+  else (SÍ)
+  endif
+  :Servidor guarda archivo en\n/fotos_incidencias/{uuid}.jpg;
+  :Retorna **foto_url**;
+}
+
+partition "Crear Reporte" {
+  :POST /api/incidencias/\n{tipo, descripcion, lat, lon,\n foto_url, usuario_id};
+
+  if (Validaciones Pydantic?) then (FALLA)
+    :HTTP 422 — campos inválidos\n(desc < 10 chars, coords fuera\n bbox Latacunga, etc.);
+    stop
+  else (OK)
+  endif
+
+  :Auto-detectar zona\n(lon < -78.615 → occidental\n sino → oriental);
+  :Asignar gravedad\n(ACOPIO=1, ZONA_CRITICA=3\n ANIMAL_MUERTO=5);
+  :Crear Incidencia\n**estado = "emitido"**;
+  :HTTP 201 → {numero_reporte,\n tiempo_estimado_horas,\n mensaje_confirmacion};
+}
+
+|#FEF9E7|Operador Municipal|
+
+partition "Validación" {
+  :Revisa incidencia en dashboard;
+  :POST /api/incidencias/{id}/validate;
+
+  if (estado == "emitido"\no "pendiente"?) then (NO)
+    :HTTP 400 — estado inválido\npara validar;
+    stop
+  else (SÍ)
+  endif
+
+  :Incidencia.estado → **"validada"**;
+  note right
+    IncidenciaService
+    .validar_incidencia()
+    ← dispara lógica
+    de rutas
+  end note
+}
+
+|#E8F8F5|Sistema — Motor de Rutas|
+
+partition "Decisión Anti-Solapamiento" {
+  :Verificar rutas PLANEADAS\nen la misma zona;
+
+  if (¿Existen rutas\nplaneadas?) then (SÍ)
+    :Calcular distancia Haversine\na cada punto de cada ruta;
+
+    if (¿Distancia mínima\n< 500m?) then (SÍ — CERCANA)
+      :Incidencia queda en "validada"\n<b>NO se genera nueva ruta</b>\n(evita solapamiento);
+      note right: Esperará al\npróximo ciclo DBSCAN
+      |Operador Municipal|
+      :Sistema notifica:\nincidencia registrada;
+      stop
+    else (NO — LEJANA)
+      :Excluir IDs ya\nasignados a rutas;
+      :Sumar gravedad solo de\nincidencias disponibles\n(validadas, sin ruta);
+
+      if (suma_disponibles\n> umbral?) then (SÍ)
+        -> genera nueva ruta;
+      else (NO)
+        :Log: "Faltan N puntos\npara nueva ruta";
+        |Operador Municipal|
+        :Sistema notifica:\nincidencia registrada;
+        stop
+      endif
+    endif
+  else (NO)
+    :Suma gravedad de TODAS\nlas "validadas" de la zona;
+
+    if (suma_gravedad\n> umbral\n(Config: default=20)?) then (SÍ)
+      -> genera ruta;
+    else (NO)
+      :Log: "Umbral no superado"\n"Faltan N puntos";
+      |Operador Municipal|
+      :Espera más incidencias;
+      stop
+    endif
+  endif
+}
+
+|#E8F8F5|Sistema — Motor de Rutas|
+
+partition "Motor DBSCAN + OSRM" {
+  :RutaService\n.generar_ruta_automatica(zona);
+
+  :Consultar incidencias\nestado="validada" en zona;
+
+  if (¿Hay incidencias?) then (NO)
+    :Log WARNING: "Sin incidencias\nvalidadas en zona X";
+    stop
+  else (SÍ)
+  endif
+
+  :**DBSCAN Clustering** [C4]\nagrupar_por_clustering()\n· métrica: Haversine\n· eps = radio_km / 6371 rad\n· min_samples = 1\n· radio configurable via Config;
+  note right
+    Config: radio_clustering_km
+    (default: 3.0 km)
+    scikit-learn DBSCAN
+    algorithm='ball_tree'
+  end note
+
+  :Agrupar etiquetas ≥ 0\nOutliers (-1) → cluster desbordamiento;
+  :Seleccionar cluster con\nmayor suma de gravedad;
+
+  :Calcular **centroide** [C5]\ncalcular_centroide()\nmedia aritmética lat/lon\ndel cluster;
+
+  partition "Asignación de Camiones" {
+    :Ordenar incidencias\npor gravedad DESC;
+    :Asignar camión POSTERIOR\n(capacidad = 25 puntos);
+    if (¿Excede capacidad\nposterior?) then (SÍ)
+      :Abrir camión LATERAL\n(capacidad = 15 puntos);
+    else (NO)
+    endif
+  }
+
+  partition "Optimización OSRM TSP" {
+    :calcular_ruta_optima()\nSecuencia:\nDepósito → Incidencias → Botadero;
+
+    if (¿Más de 2\nincidencias?) then (SÍ)
+      :OSRM optimize_trip(TSP)\nsource=first, destination=last\nroundtrip=false;
+      if (¿OSRM disponible?) then (SÍ)
+        :Usar orden optimizado TSP;
+      else (NO — fallback)
+        :Usar orden original;
+      endif
+    else (NO)
+      :Orden directo\nDepósito→Inc→Botadero;
+    endif
+
+    :Obtener distancia (metros)\ny duración (segundos);
+  }
+
+  partition "Persistencia BD" {
+    :Crear **RutaGenerada** [C7]\n· estado = "planeada"\n· centroide_lat, centroide_lon [C5]\n· suma_gravedad\n· camiones_usados;
+
+    :Crear **RutaDetalle** por\ncada punto del recorrido\n(deposito, incidencias, botadero)\ncon orden, llegada_estimada;
+
+    :Actualizar incidencias del\ncluster: "validada" → **"asignada"**;
+
+    :COMMIT;
+  }
+}
+
+|#FEF9E7|Operador Municipal|
+
+:Notificación: Nueva ruta generada\nID, zona, camiones, gravedad;
+
+:GET /api/rutas/{id}\n→ {puntos, polyline,\ncentroide_lat, centroide_lon};
+
+:Asignar conductor a la ruta\nPATCH /api/rutas/{id}/estado\n"planeada" → "asignada";
+
+|#EBF5FB|Conductor|
+
+:Recibe ruta asignada\nGET /api/conductores/{id}/rutas/activas;
+
+:Inicia recorrido\n→ estado "en_ejecucion";
+
+:Por cada incidencia completada:\nPOST /api/rutas/{id}/incidencia/{inc_id}/completar;
+
+:Al terminar todas:\nRuta → estado "completada"\nIncidencias → "completada";
+
+stop
+
+@enduml
+
+
+' ═══════════════════════════════════════════════════════════════════
+@startuml FLUJO_SCHEDULER_PERIODICO
+!theme plain
+skinparam defaultFontSize 12
+skinparam defaultFontName Arial
+skinparam ArrowColor #1A5276
+skinparam ActivityBackgroundColor #EBF5FB
+skinparam ActivityBorderColor #1A5276
+skinparam ActivityDiamondBackgroundColor #FEF9E7
+skinparam ActivityDiamondBorderColor #B7950B
+skinparam NoteBackgroundColor #D5E8D4
+skinparam NoteBorderColor #82B366
+
+title <b>Flujo C1 — Scheduler Periódico de Agrupación Automática</b>\n<i>APScheduler BackgroundScheduler</i>
+
+start
+
+:FastAPI **startup** event\n@app.on_event("startup");
+
+:scheduler_service\n.iniciar_scheduler();
+
+:Leer Config\n"intervalo_agrupacion_minutos"\n(default: 30 min);
+
+:APScheduler\n.add_job(\n  func=ejecutar_agrupacion_todas_zonas,\n  trigger=IntervalTrigger(minutes=N),\n  coalesce=True, max_instances=1\n);
+
+:Scheduler corriendo\nen background thread;
+
+repeat
+
+  :Esperar X minutos\n(intervalo configurable);
+
+  partition "Ciclo de Agrupación" {
+    :ejecutar_agrupacion_todas_zonas();
+
+    :Abrir sesión DB;
+
+    split
+      partition "Zona Oriental" {
+        :generar_ruta_automatica("oriental");
+        if (¿Incidencias\nvalidadas?) then (SÍ)
+          :DBSCAN → Cluster →\nCentroide → Camiones\n→ OSRM → RutaGenerada;
+          :Log: ruta_id, gravedad;
+        else (NO)
+          :Log WARNING:\n"Sin incidencias zona oriental";
+        endif
+      }
+    split again
+      partition "Zona Occidental" {
+        :generar_ruta_automatica("occidental");
+        if (¿Incidencias\nvalidadas?) then (SÍ)
+          :DBSCAN → Cluster →\nCentroide → Camiones\n→ OSRM → RutaGenerada;
+          :Log: ruta_id, gravedad;
+        else (NO)
+          :Log WARNING:\n"Sin incidencias zona occidental";
+        endif
+      }
+    end split
+
+    :Cerrar sesión DB;
+    :Retornar {oriental: {...},\noccidental: {...}, errores: []};
+  }
+
+repeat while (¿App corriendo?) is (SÍ)
+-> NO;
+
+:FastAPI **shutdown** event\n@app.on_event("shutdown");
+
+:scheduler_service\n.detener_scheduler()\nwait=False;
+
+stop
+
+note bottom
+  <b>Endpoints de control manual:</b>
+  POST /api/rutas/trigger-agrupacion     → disparo inmediato
+  GET  /api/rutas/scheduler/estado       → {activo, proximo_disparo, intervalo_minutos}
+  POST /api/rutas/scheduler/reprogramar  → ?minutos=15 (sin reiniciar app)
+  POST /api/rutas/generar/{zona}         → solo una zona
+end note
+
+@enduml
+
+
+' ═══════════════════════════════════════════════════════════════════
+@startuml FLUJO_DBSCAN_CLUSTERING
+!theme plain
+skinparam defaultFontSize 12
+skinparam defaultFontName Arial
+skinparam ArrowColor #1B4F72
+skinparam ActivityBackgroundColor #EAF2FF
+skinparam ActivityBorderColor #1B4F72
+skinparam ActivityDiamondBackgroundColor #FEF9E7
+skinparam ActivityDiamondBorderColor #9A7D0A
+skinparam NoteBackgroundColor #FDF2E9
+skinparam NoteBorderColor #CA6F1E
+
+title <b>Flujo C4 — Clustering DBSCAN Espacial de Incidencias</b>\n<i>RutaService.agrupar_por_clustering()</i>
+
+start
+
+:Recibir lista de incidencias\ncon estado = "validada"\nen la zona;
+
+if (¿N incidencias == 0?) then (SÍ)
+  :Retornar lista vacía;
+  stop
+else (NO)
+endif
+
+if (¿N incidencias == 1?) then (SÍ)
+  :Retornar [[incidencia]]\n(cluster único);
+  stop
+else (NO)
+endif
+
+:Leer Config\n"radio_clustering_km"\n(default: 3.0 km);
+
+:Convertir radio a radianes:\n**eps = radio_km / 6371.0**\n(Radio de la Tierra en km);
+
+:Construir matriz NumPy\n[(lat₁,lon₁), (lat₂,lon₂), ...]\nen radianes;
+
+partition "DBSCAN (scikit-learn)" {
+  :DBSCAN(\n  eps = radio_rad,\n  min_samples = 1,\n  algorithm = 'ball_tree',\n  metric = 'haversine'\n).fit_predict(coordenadas);
+
+  note right
+    min_samples=1 garantiza
+    que TODA incidencia
+    pertenezca a algún cluster.
+    No hay "ruido real", pero
+    outliers lejanos forman
+    su propio cluster unitario.
+  end note
+
+  :Obtener array de etiquetas\n[0, 0, 1, -1, 0, 1, ...];
+}
+
+partition "Post-procesado" {
+  :Agrupar incidencias\npor etiqueta;
+
+  if (¿Hay etiqueta -1\n(ruido)?) then (SÍ)
+    :Agregar outliers como\n<b>cluster de desbordamiento</b>\nal final de la lista;
+    note right
+      Se preservan para no
+      perder incidencias
+    end note
+  else (NO)
+  endif
+
+  :Ordenar clusters por\netiqueta numérica;
+
+  :Retornar\nList[List[Incidencia]]\nN clusters;
+}
+
+partition "Selección en generar_ruta_automatica()" {
+  :Calcular suma de gravedad\npor cluster;
+
+  :Seleccionar **cluster principal**\n= argmax(suma_gravedad);
+
+  :Calcular **centroide** [C5]\nmedia(lat), media(lon)\ndel cluster principal;
+
+  note right
+    Los clusters secundarios
+    quedan en estado "validada"
+    para el próximo ciclo
+    del scheduler
+  end note
+
+  :Continuar con asignación\nde camiones y OSRM TSP;
+}
+
+stop
+
+note bottom
+  <b>Ejemplo con radio = 3 km, umbral = 20:</b>
+  Incidencias en zona oriental:
+  · Grupo A (centro): ZONA_CRITICA(3) + ZONA_CRITICA(3) + ANIMAL_MUERTO(5) = 11 → cluster 0
+  · Grupo B (norte):  ACOPIO(1) + ACOPIO(1) + ACOPIO(1) + ACOPIO(1) + ... = 20+ → cluster 1
+  · Grupo C (sur):    ANIMAL_MUERTO(5) aislado → cluster 2 (o desbordamiento)
+  
+  Se selecciona cluster con mayor suma → genera UNA ruta "planeada"
+  Los demás quedan para el próximo disparo del scheduler
+end note
+
+@enduml
+
+
+' ═══════════════════════════════════════════════════════════════════
+@startuml FLUJO_ESTADOS_INCIDENCIA_RUTA
+!theme plain
+skinparam defaultFontSize 13
+skinparam defaultFontName Arial
+
+title <b>Diagrama de Estados — Incidencia y Ruta</b>
+
+state "INCIDENCIA" as INC {
+  state "emitido" as EM #LightBlue {
+    EM : Ciudadano creó el reporte\nvía POST /api/incidencias/
+  }
+  state "pendiente" as PE #LightYellow {
+    PE : Estado legacy\n(compatibilidad hacia atrás)
+  }
+  state "validada" as VA #LightGreen {
+    VA : Operador verificó\nel reporte en campo\nLista para asignación a ruta
+  }
+  state "asignada" as AS #Orange {
+    AS : Incluida en una ruta\ncon estado "planeada"\no superior
+  }
+  state "completada" as CO #Green {
+    CO : Conductor atendió\nel punto en campo
+  }
+  state "cancelada" as CA #Pink {
+    CA : Reporte inválido\no duplicado
+  }
+
+  [*] --> EM : POST /incidencias/\n(router)
+  [*] --> PE : crear_incidencia()\n(service — legacy)
+  EM --> VA : POST /incidencias/{id}/validate\n[estado == "emitido"]
+  PE --> VA : POST /incidencias/{id}/validate\n[estado == "pendiente"]
+  VA --> AS : generar_ruta_automatica()\nastado cluster DBSCAN
+  VA --> VA : validar_incidencia() —\ncercana a ruta existente\n(< 500m), sin nueva ruta
+  AS --> CO : POST /rutas/{id}/incidencia/{inc_id}/completar
+  EM --> CA : PATCH /incidencias/{id}\n{estado: "cancelada"}
+  PE --> CA : PATCH /incidencias/{id}\n{estado: "cancelada"}
+}
+
+state "RUTA GENERADA" as RUTA {
+  state "planeada" as PL #LightBlue {
+    PL : Generada automáticamente\nestado inicial\nCentroide calculado [C5]
+  }
+  state "asignada_r" as AR #LightYellow {
+    AR : Conductor asignado\nvía AsignacionConductor
+  }
+  state "en_ejecucion" as EJ #Orange {
+    EJ : Conductor inició\nel recorrido GPS
+  }
+  state "completada_r" as CR #Green {
+    CR : Todas las incidencias\natendidas
+  }
+
+  [*] --> PL : generar_ruta_automatica()\nestado="planeada" [C7]
+  PL --> AR : PATCH /rutas/{id}/estado\nnuevo_estado="asignada"
+  AR --> EJ : PATCH /rutas/{id}/estado\nnuevo_estado="en_ejecucion"
+  EJ --> CR : PATCH /rutas/{id}/estado\nnuevo_estado="completada"
+  PL --> PL : recalcular_ruta_zona()\nnueva incidencia crítica\ngravedad >= 5
+}
+
+note "Relación N:M\nvía RutaDetalle" as N1
+INC .. N1
+N1 .. RUTA
+
+@enduml

@@ -1,0 +1,61 @@
+@startuml DevSecOps_Pipeline_BPMN
+!theme plain
+skinparam ActivityFontSize 13
+skinparam NoteFontSize 10
+
+title **Pipeline DevSecOps - EPAGAL Backend Latacunga**
+
+|#LightBlue| Desarrollador |
+|#LightGreen| DevSecOps Pipeline |
+|#Orange| Deploy Pipeline |
+|#LightPink| Producción |
+
+|Desarrollador|
+start
+:Escribir código;
+:Pre-commit hooks\n(Gitleaks, Bandit, Flake8);
+:git push origin main;
+
+|DevSecOps Pipeline|
+:Trigger: push a main;
+
+fork
+  :**Paso 1:** Secret Scanning\n//TruffleHog, Gitleaks//;
+fork again
+  :**Paso 2:** Dependency Check\n//pip-audit, Safety//;
+fork again
+  :**Paso 3:** SAST\n//Bandit, Semgrep, Flake8//;
+fork again
+  :**Paso 4:** SQL Security\n//SQLFluff, grep avanzado//;
+fork again
+  :**Paso 5:** Testing\n//pytest, validaciones//;
+fork again
+  :**Paso 6:** Container Security\n//Hadolint, Trivy//;
+end fork
+
+:**Paso 7:** DAST\n//OWASP ZAP//;
+
+:Resumen de Seguridad;
+
+if (¿Pipeline exitoso?) then (sí)
+  #LightGreen:✅ Aprobado;
+else (no)
+  #Salmon:❌ Bloqueado;
+  |Desarrollador|
+  :Corregir vulnerabilidades;
+  stop
+endif
+
+|Orange|
+:Security Gate;
+:Build imagen Docker\n→ Push a Docker Hub;
+:Deploy a Render;
+
+|Producción|
+:Health checks\npost-deploy;
+:Monitoreo continuo\n//Dependabot, Rate Limiting//;
+stop
+
+footer EPAGAL v2.0.2 | 15 herramientas | 7 pasos + deploy
+
+@enduml

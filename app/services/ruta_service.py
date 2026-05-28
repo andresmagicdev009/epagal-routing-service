@@ -216,8 +216,32 @@ class RutaService:
         ruta = self.osrm.calculate_route(coordenadas)
         
         if not ruta:
-            logger.error("Error al calcular ruta con OSRM")
-            return None
+            # Fallback sin OSRM: estimar distancia/duración con Haversine
+            logger.warning("OSRM no disponible, usando estimación Haversine como fallback")
+            import math
+            def haversine(lon1, lat1, lon2, lat2):
+                R = 6371000  # metros
+                phi1, phi2 = math.radians(lat1), math.radians(lat2)
+                dphi = math.radians(lat2 - lat1)
+                dlam = math.radians(lon2 - lon1)
+                a = math.sin(dphi/2)**2 + math.cos(phi1)*math.cos(phi2)*math.sin(dlam/2)**2
+                return 2*R*math.atan2(math.sqrt(a), math.sqrt(1-a))
+            
+            dist_total = sum(
+                haversine(coordenadas[i][0], coordenadas[i][1],
+                          coordenadas[i+1][0], coordenadas[i+1][1])
+                for i in range(len(coordenadas)-1)
+            )
+            dur_total = (dist_total / 10.0) * 3.6  # ~10 m/s → segundos (36 km/h en ciudad)
+            
+            return {
+                "coordenadas": coordenadas,
+                "distancia": dist_total,
+                "duracion": dur_total,
+                "geometria": None,
+                "deposito": deposito,
+                "botadero": botadero
+            }
         
         return {
             "coordenadas": coordenadas,
@@ -350,6 +374,11 @@ class RutaService:
             Incidencia.estado == 'validado'
         ).all()
         
+        # DEBUG temporal
+        total_zona = db.query(Incidencia).filter(Incidencia.zona == zona).count()
+        estados = db.query(Incidencia.estado).filter(Incidencia.zona == zona).distinct().all()
+        logger.warning(f"DEBUG zona={zona}: total={total_zona}, estados={estados}, validadas={len(incidencias)}")
+        
         if not incidencias:
             logger.warning(f"No hay incidencias validadas en zona {zona}")
             return None
@@ -399,7 +428,7 @@ class RutaService:
             ruta_info = self.calcular_ruta_optima(db, camion, zona)
             
             if not ruta_info:
-                logger.error(f"Error al calcular ruta para camión {idx}")
+                logger.error(f"Error crítico al calcular ruta para camión {idx}, abortando")
                 db.rollback()
                 return None
             
