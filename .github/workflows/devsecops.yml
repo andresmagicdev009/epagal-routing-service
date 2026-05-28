@@ -851,7 +851,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: OWASP ZAP - Escaneo pasivo de API en producción
-        uses: zaproxy/action-api-scan@v0.9.0
+        uses: zaproxy/action-api-scan@v0.10.0
         with:
           target: "https://epagal-backend-routing-latest.onrender.com/openapi.json"
           rules_file_name: ".zap/rules.tsv"
