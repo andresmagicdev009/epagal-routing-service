@@ -6,7 +6,7 @@ pydantic==2.9.*
 sqlalchemy==2.0.*
 psycopg2-binary==2.9.*
 alembic==1.13.*
-python-dotenv==1.0.*
+python-dotenv==1.2.*
 geopy==2.4.*
 ortools==9.14.*          # Mucho mejor que PuLP para VRPTW grande
 requests==2.32.*
